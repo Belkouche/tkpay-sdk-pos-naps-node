@@ -284,6 +284,15 @@ describe("NapsClient.networkTest / referencing", () => {
     expect(t.sent).toHaveLength(0);
   });
 
+  it("network test with serialDevice auto: sends nothing when the transport finds a Sunmi", async () => {
+    const t = Object.assign(new FakeTransport([common("109", "000")]), {
+      resolveDevice: async () => "sunmi" as const,
+    });
+    const res = await new NapsClient({ transport: "serial" }, t).networkTest();
+    expect(res.responseCode).toBe("UNSUPPORTED");
+    expect(t.sent).toHaveLength(0);
+  });
+
   it("network test over TCP sends nothing and returns UNSUPPORTED (Sunmi NapsPay answers 902)", async () => {
     const t = new FakeTransport([common("109", "000")]);
     const res = await client(t).networkTest();

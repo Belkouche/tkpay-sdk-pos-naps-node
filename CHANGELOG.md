@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.5.0 — the terminal on USB is identified automatically
+
+- **feature (USB serial):** `serialDevice` takes `"auto"`, the new default: when the port opens,
+  the SDK looks at the USB ports. Vendor id `0b00` is an Ingenico; manufacturer "SUNMI" or vendor
+  id `05c6` a Sunmi. With both present, `connect()` throws naming both ports and nothing is sent.
+  With no terminal identified it keeps the earlier behaviour (first `usbmodem`/`ttyACM` port,
+  driven as an Ingenico), and a `serialPath` that is not identified as a Sunmi is still driven as
+  an Ingenico. `new NapsClient({ transport: "serial" })` now drives either terminal. Set
+  `serialDevice` when the machine has another Qualcomm device (`05c6`: phones, 4G modems). The
+  same change is in the C# SDK 1.7.0.
+- **feature (discovery):** `resolveSerialTarget(ports, path, device)` (pure) and
+  `NapsClient.findPort("auto")`. `networkTest()` with `"auto"` identifies the terminal first and
+  sends nothing to a Sunmi.
+- Not yet run on a terminal. Unit-tested with port lists; the Sunmi identifiers are those a live
+  P2 reported (manufacturer "SUNMI", vendor 05c6, product 901f).
+
 ## v1.4.1 — settlement() no longer claims a telecollecte
 
 - **change (settlement):** `settlement()` sends nothing and returns `isSuccess: false`,

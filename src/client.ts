@@ -27,7 +27,7 @@ import {
 import { TerminalTimeoutError, type Transport } from "./transport/transport.js";
 import { TcpTransport } from "./transport/tcp.js";
 import { createSerialTransport } from "./transport/serial.js";
-import { findIngenicoPort, findSunmiPort, listPorts, type PortInfo } from "./discovery.js";
+import { findIngenicoPort, findSunmiPort, listPorts, resolveSerialTarget, type IdentifiedDevice, type PortInfo } from "./discovery.js";
 
 /**
  * Unified NAPS terminal client. Supports Sunmi P2/P3 (TCP) and Ingenico Lane
@@ -250,7 +250,7 @@ export class NapsClient {
    * (it answers TM 101 with CR 902), and a test frame crashed the app on a Sunmi P2.
    */
   async networkTest(): Promise<TestResult> {
-    if (this.opts.transport !== "serial" || this.opts.serialDevice === "sunmi") {
+    if (this.opts.transport !== "serial" || (await this.serialDevice()) === "sunmi") {
       return {
         isSuccess: false,
         responseCode: "UNSUPPORTED",
@@ -300,9 +300,28 @@ export class NapsClient {
     return { isSuccess: false, responseCode: "UNSUPPORTED", message: "Telecollecte is not part of the NapsPay ECR protocol: run it from the terminal menu. Use totals() for the daily totals ticket." };
   }
 
-  /** Auto-discover the serial port of an Ingenico Lane (default) or a Sunmi over USB. */
-  static findPort(device: SerialDevice = "ingenico"): Promise<string | null> {
-    return device === "sunmi" ? findSunmiPort() : findIngenicoPort();
+  /**
+   * Auto-discover the serial port of an Ingenico Lane (default) or a Sunmi over USB. "auto":
+   * the port a client would open, or null when none is found or both terminals are present.
+   */
+  static async findPort(device: SerialDevice = "ingenico"): Promise<string | null> {
+    if (device === "sunmi") return findSunmiPort();
+    if (device === "ingenico") return findIngenicoPort();
+    try {
+      return resolveSerialTarget(await listPorts(), undefined, "auto").path;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The terminal on the serial port: the configured one, or for "auto" the one identified from
+   * the USB ports (sends nothing). An injected transport that cannot tell counts as an Ingenico.
+   */
+  private async serialDevice(): Promise<IdentifiedDevice> {
+    if (this.opts.serialDevice !== "auto") return this.opts.serialDevice;
+    const t = this.transport as Transport & { resolveDevice?: () => Promise<IdentifiedDevice> };
+    return t.resolveDevice ? t.resolveDevice() : "ingenico";
   }
 
   /** List all available serial ports. */

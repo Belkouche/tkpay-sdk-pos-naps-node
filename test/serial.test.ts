@@ -5,6 +5,10 @@ import { createSerialTransport, isPhase2 } from "../src/transport/serial.js";
 const ports: FakePort[] = [];
 
 class FakePort {
+  static listed: Array<{ path: string; vendorId?: string; manufacturer?: string }> = [];
+  static async list() {
+    return FakePort.listed;
+  }
   isOpen = false;
   closeCalls: Array<((err?: Error | null) => void) | undefined> = [];
   writes: string[] = [];
@@ -198,5 +202,45 @@ describe("serial transport disconnect", () => {
     port.isOpen = false; // the OS dropped the device
     expect(() => t.disconnect()).not.toThrow();
     expect(port.closeCalls).toHaveLength(0);
+  });
+});
+
+describe("serial transport, serialDevice auto", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    FakePort.listed = [];
+  });
+
+  it("finds a Sunmi on USB and sends it no terminator", async () => {
+    vi.useFakeTimers();
+    FakePort.listed = [{ path: "/dev/cu.usbmodem1201", vendorId: "05c6", manufacturer: "SUNMI" }];
+    const t = createSerialTransport(resolveOptions({ transport: "serial" }));
+    await t.connect();
+    const sent = expect(t.sendReceive("001003001", 20)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(40_000);
+    await sent;
+    expect(ports.at(-1)!.writes).toEqual(["001003001"]);
+  });
+
+  it("finds a Lane on USB and ends its frames with '!'", async () => {
+    vi.useFakeTimers();
+    FakePort.listed = [{ path: "/dev/cu.usbmodem1401", vendorId: "0b00" }];
+    const t = createSerialTransport(resolveOptions({ transport: "serial" }));
+    await t.connect();
+    const sent = expect(t.sendReceive("001003001", 20)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(40_000);
+    await sent;
+    expect(ports.at(-1)!.writes).toEqual(["001003001!"]);
+  });
+
+  it("with both terminals on USB, opens nothing", async () => {
+    FakePort.listed = [
+      { path: "/dev/cu.usbmodem1401", vendorId: "0b00" },
+      { path: "/dev/cu.usbmodem1201", vendorId: "05c6", manufacturer: "SUNMI" },
+    ];
+    const before = ports.length;
+    const t = createSerialTransport(resolveOptions({ transport: "serial" }));
+    await expect(t.connect()).rejects.toThrow(/Both an Ingenico/);
+    expect(ports.length).toBe(before);
   });
 });
