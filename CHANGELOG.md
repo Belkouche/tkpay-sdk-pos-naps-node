@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.5.1 — confirmation lost on a dropped connection
+
+- **fix (payment):** any error while waiting for TM 102 after an approved TM 101 (connection
+  closed or reset, write failure, unreadable reply) is now reported like a confirmation timeout:
+  `isSuccess: false`, `responseCode: "TIMEOUT"`, with the STAN, masked card number and merchant
+  copy kept, and the cause in `responseMessage`. It used to throw, losing the STAN. Only a
+  timeout was handled this way before. Never reported as an approval. Same change in the C# SDK
+  1.8.1; the React Native SDK already did this (1.8.0).
+
 ## v1.5.0 — the terminal on USB is identified automatically
 
 - **feature (USB serial):** `serialDevice` takes `"auto"`, the new default: when the port opens,

@@ -135,17 +135,17 @@ export class NapsClient {
       }
       return result;
     } catch (e) {
-      // No TM 102: the outcome is unknown. Reported as declined, never as an approval; the STAN,
-      // masked card and merchant copy are kept so the terminal's last ticket can be checked.
-      if (e instanceof TerminalTimeoutError) {
-        return {
-          ...approved,
-          isSuccess: false,
-          responseCode: "TIMEOUT",
-          responseMessage: "Confirmation timed out: result unknown, check the terminal's last ticket",
-        };
-      }
-      throw e;
+      // No TM 102 (timeout, connection lost or reset, unreadable reply): the outcome is unknown.
+      // Reported as declined, never as an approval; the STAN, masked card and merchant copy are
+      // kept so the terminal's last ticket can be checked.
+      const cause =
+        e instanceof TerminalTimeoutError ? "timed out" : `not received (${e instanceof Error ? e.message : String(e)})`;
+      return {
+        ...approved,
+        isSuccess: false,
+        responseCode: "TIMEOUT",
+        responseMessage: `Confirmation ${cause}: result unknown, check the terminal's last ticket`,
+      };
     }
   }
 
