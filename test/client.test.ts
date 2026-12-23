@@ -138,6 +138,22 @@ describe("NapsClient.pay", () => {
     expect(res.responseMessage).toContain("result unknown");
   });
 
+  it("reports a connection lost after TM 002 as declined, keeping the STAN", async () => {
+    const phase1 = common("101", "000", tlv(TAG.STAN, "703062"));
+    const t = new FakeTransport([
+      phase1,
+      async () => {
+        throw new Error("Connection closed before a reply");
+      },
+    ]);
+    const res = await client(t).pay(12.5);
+    expect(res.isSuccess).toBe(false);
+    expect(res.responseCode).toBe("TIMEOUT");
+    expect(res.stan).toBe("703062");
+    expect(res.responseMessage).toContain("Connection closed before a reply");
+    expect(res.responseMessage).toContain("result unknown");
+  });
+
   it("reports an approval without a STAN as declined, without confirming", async () => {
     const t = new FakeTransport([common("101", "000")]);
     const res = await client(t).pay(12.5);
@@ -280,6 +296,15 @@ describe("NapsClient.networkTest / referencing", () => {
   it("network test to a Sunmi over USB sends nothing and returns UNSUPPORTED", async () => {
     const t = new FakeTransport([common("109", "000")]);
     const res = await new NapsClient({ transport: "serial", serialPath: "/dev/x", serialDevice: "sunmi" }, t).networkTest();
+    expect(res.responseCode).toBe("UNSUPPORTED");
+    expect(t.sent).toHaveLength(0);
+  });
+
+  it("network test with serialDevice auto: sends nothing when the transport finds a Sunmi", async () => {
+    const t = Object.assign(new FakeTransport([common("109", "000")]), {
+      resolveDevice: async () => "sunmi" as const,
+    });
+    const res = await new NapsClient({ transport: "serial" }, t).networkTest();
     expect(res.responseCode).toBe("UNSUPPORTED");
     expect(t.sent).toHaveLength(0);
   });

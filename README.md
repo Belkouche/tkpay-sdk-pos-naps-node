@@ -11,8 +11,8 @@ Specification v2.0 (NapsPay v5.4.4).
 | Terminal (spec §2) | Connection | In this SDK |
 |---|---|---|
 | Sunmi P2, P3, P2 Smart PAD | Wi-Fi, TCP port 4444 | `transport: "tcp"` |
-| Sunmi P2, P3, P2 Smart PAD | USB | `transport: "serial"`, `serialDevice: "sunmi"` (verified on a Sunmi P2) |
-| Ingenico Lane 3600 | USB only | `transport: "serial"`, port auto-discovered |
+| Sunmi P2, P3, P2 Smart PAD | USB | `transport: "serial"`: port and terminal auto-discovered, or `serialDevice: "sunmi"` (verified on a Sunmi P2) |
+| Ingenico Lane 3600 | USB only | `transport: "serial"`: port and terminal auto-discovered |
 | Ingenico Self 5000 | USB only | Same USB serial path as the Lane; not tested separately |
 
 Written in TypeScript; ships ESM + CommonJS with type definitions. Node.js 18 or later. It is the
@@ -134,7 +134,7 @@ What `pay()` returns in each case:
 | TM 101 approved, TM 102 CR 000 | `true` | `000` | merchant + customer receipts |
 | TM 102 refused (e.g. 302, 482) | `false` | the TM 102 code | not an approval; with 482 the terminal has reversed the sale |
 | No TM 101 reply in `paymentTimeoutMs` | `false` | `"TIMEOUT"` | |
-| No TM 102 reply in `confirmationTimeoutMs` | `false` | `"TIMEOUT"` | outcome unknown: reported as declined, with `stan`, `cardNumber` and the merchant copy kept — check the terminal's last ticket |
+| No TM 102 reply in `confirmationTimeoutMs`, or connection lost after TM 002 | `false` | `"TIMEOUT"` | outcome unknown: reported as declined, with `stan`, `cardNumber` and the merchant copy kept — check the terminal's last ticket |
 | TM 101 approved without a STAN | `false` | `"INVALID_RESPONSE"` | no TM 002 can be sent; the terminal reverses the sale |
 
 The result fields:
@@ -299,7 +299,8 @@ import { NapsClient } from "@tkpay/naps";
 const ports = await NapsClient.listPorts(); // [{ path, vendorId, productId, manufacturer }]
 const ingenico = await NapsClient.findPort(); // Ingenico Lane: path or null
 const sunmi = await NapsClient.findPort("sunmi"); // Sunmi over USB: manufacturer "SUNMI" or vendor id 05c6
-console.log(ports, ingenico, sunmi);
+const auto = await NapsClient.findPort("auto"); // the port a client would open, or null (none, or both terminals)
+console.log(ports, ingenico, sunmi, auto);
 ```
 
 ---
@@ -406,7 +407,7 @@ There are three kinds of outcome:
    | Operation | Timeout option (default) | On timeout |
    |---|---|---|
    | `pay()` TM 001 | `paymentTimeoutMs` (120 s) | returns `responseCode: "TIMEOUT"` |
-   | `pay()` TM 002 | `confirmationTimeoutMs` (40 s) | returns `isSuccess: false`, `responseCode: "TIMEOUT"` (outcome unknown, STAN kept) |
+   | `pay()` TM 002 | `confirmationTimeoutMs` (40 s) | returns `isSuccess: false`, `responseCode: "TIMEOUT"` (outcome unknown, STAN kept); any other error on TM 002 too |
    | `cancel()` TM 003 | `testTimeoutMs` (90 s) | returns `responseCode: "TIMEOUT"` |
    | `cancel()` TM 004 | `confirmationTimeoutMs` (40 s) | returns `isPending: true`, `responseCode: "TIMEOUT"` |
    | `networkTest()`, `totals()` | `testTimeoutMs` (90 s) | **throws** `TerminalTimeoutError` |
@@ -416,6 +417,8 @@ There are three kinds of outcome:
 
 3. **A transport error** — connection refused, socket closed before a response, serial port
    missing: the operation **throws** (a Node.js `Error`, e.g. `ECONNREFUSED`).
+   Exception: in `pay()`, an error after an approved TM 101 returns `responseCode: "TIMEOUT"`
+   with the STAN kept (see above), so the sale is never lost.
 
 ```ts
 import { NapsClient, TerminalTimeoutError } from "@tkpay/naps";
@@ -454,22 +457,42 @@ const naps = new NapsClient({ transport: "tcp", tcpHost: "192.168.1.50", tcpPort
 await naps.connect();
 ```
 
-**Ingenico over USB (serial).** Requires `serialport`. Omit `serialPath` to auto-discover the port
-(USB vendor id `0x0B00`, falling back to the first `usbmodem` / `ttyACM` device).
+**USB (serial): which terminal is plugged in.** Requires `serialport`. The two terminals need
+different framing: a `!` ends every request to an Ingenico, and may crash the payment app of a
+Sunmi. With `serialDevice` left on `"auto"` (the default), the SDK looks at the USB ports when it
+opens the port:
+
+| Seen on USB | Driven as |
+|---|---|
+| Vendor id `0x0B00` | Ingenico |
+| Manufacturer "SUNMI", or vendor id `0x05C6` | Sunmi |
+| Both | Nothing sent: `connect()` throws, naming both ports. Set `serialDevice` and `serialPath` |
+| Neither, but a `usbmodem` / `ttyACM` port | Ingenico, as before 1.5.0 |
+| A `serialPath` you gave, not identified as a Sunmi | Ingenico, as before 1.5.0 |
+
+`0x05C6` is Qualcomm's vendor id (the P2's chip maker); phones and laptop 4G modems share it. On a
+machine with one of those, or when the system doesn't report the port's vendor, set
+`serialDevice` yourself. The SDK does not probe the terminal with a test frame to tell them apart:
+a `!` frame can crash a Sunmi, and the network test (TM 009) also crashed the Sunmi's app.
 
 ```ts
 import { NapsClient } from "@tkpay/naps";
-const lane = new NapsClient({ transport: "serial" });                                    // auto-discover
-const lane2 = new NapsClient({ transport: "serial", serialPath: "/dev/tty.usbmodem1401" }); // explicit
+const usb = new NapsClient({ transport: "serial" });                                      // port and terminal auto-discovered
+const lane = new NapsClient({ transport: "serial", serialPath: "/dev/tty.usbmodem1401" }); // explicit port
+const p2 = new NapsClient({ transport: "serial", serialPath: "COM4", serialDevice: "sunmi" }); // all explicit
 ```
+
+**Ingenico over USB.** `serialDevice: "ingenico"` without `serialPath` finds the port by USB vendor
+id `0x0B00`, falling back to the first `usbmodem` / `ttyACM` device that isn't a Sunmi.
 
 The Lane3600 holds back its answers until about 30 s after the port opens, so the first request
 after opening waits until the port has been open 32 s. A payment sent earlier would get its
 approval too late to confirm. Connect once when the app starts and keep the client connected
 between transactions, so only the first request waits.
 
-**Sunmi over USB (serial).** Set `serialDevice: "sunmi"`. Omit `serialPath` to auto-discover the
-port (manufacturer "SUNMI", or USB vendor id `0x05C6`); the Ingenico discovery skips it. Requests are then framed as over TCP, without a terminator:
+**Sunmi over USB (serial).** Identified automatically, or set `serialDevice: "sunmi"`. Without
+`serialPath` the port is found by manufacturer "SUNMI", or USB vendor id `0x05C6`; the Ingenico
+discovery skips it. Requests are framed as over TCP, without a terminator:
 a `!` may crash the Sunmi's payment app. The network test is not sent (`"UNSUPPORTED"`). The 32 s
 wait after opening the port and the 3 s between operations still apply: the live payment and void
 were run with them, and it isn't known yet whether the Sunmi needs them.
@@ -503,7 +526,7 @@ const naps = new NapsClient({
   tcpConnectTimeoutMs: 120_000,
   serialPath: undefined,               // serial: omit to auto-discover
   serialBaudRate: 115_200,
-  serialDevice: "ingenico",            // serial: "ingenico" (Lane3600) | "sunmi" (no terminator)
+  serialDevice: "auto",                // serial: "auto" | "ingenico" (Lane3600) | "sunmi" (no terminator)
   protocolVersion: "v2",               // default per transport
   registerId: "01",                    // 2 digits  } sent as NCAI (003)
   cashierId: "00001",                  // 5 digits  }

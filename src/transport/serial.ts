@@ -1,6 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 import type { ResolvedOptions } from "../models.js";
-import { findIngenicoPort, findSunmiPort } from "../discovery.js";
+import { listPorts, resolveSerialTarget, type IdentifiedDevice, type PortInfo } from "../discovery.js";
+import type { SerialDevice } from "../models.js";
 import { byteLengthsToCharLengths, isCompleteMessage, MAX_RESPONSE_CHARS } from "../protocol/tlv.js";
 import { TerminalTimeoutError, type Transport } from "./transport.js";
 
@@ -70,34 +71,47 @@ export class SerialTransport implements Transport {
   /** Explicit path, or undefined to auto-discover the terminal's port on connect. */
   private path: string | undefined;
   private readonly baudRate: number;
-  /** Appended to each request; empty for a Sunmi, framed as over TCP. */
-  private readonly terminator: string;
-  private readonly sunmi: boolean;
+  private readonly configuredDevice: SerialDevice;
+  /** The terminal on the port, once identified (set at once unless serialDevice is "auto"). */
+  private device: IdentifiedDevice | undefined;
+  /** Protocol terminator for an Ingenico; a Sunmi gets none, framed as over TCP. */
+  private readonly ingenicoTerminator: string;
 
   constructor(opts: ResolvedOptions) {
     this.path = opts.serialPath; // may be undefined → discovered on connect
     this.baudRate = opts.serialBaudRate;
-    this.sunmi = opts.serialDevice === "sunmi";
-    this.terminator = this.sunmi ? "" : opts.protocolVersion === "v1" ? "?" : "!";
+    this.configuredDevice = opts.serialDevice;
+    if (opts.serialDevice !== "auto" && opts.serialPath) this.device = opts.serialDevice;
+    this.ingenicoTerminator = opts.protocolVersion === "v1" ? "?" : "!";
   }
 
   get isConnected(): boolean {
     return this.port !== null && this.port.isOpen;
   }
 
-  async connect(): Promise<void> {
-    if (!this.path) {
-      const found = this.sunmi ? await findSunmiPort() : await findIngenicoPort();
-      if (!found) {
-        throw new Error(
-          `No ${this.sunmi ? "Sunmi" : "Ingenico"} serial port found. Pass serialPath explicitly, or check the terminal is connected.`,
-        );
-      }
-      this.path = found;
+  /**
+   * The port and the terminal on it, from the USB ports when not both configured. Opens nothing
+   * and sends nothing.
+   */
+  async resolveDevice(): Promise<IdentifiedDevice> {
+    if (this.device && this.path) return this.device;
+    let ports: PortInfo[] = [];
+    try {
+      ports = await listPorts();
+    } catch (err) {
+      if (!this.path) throw err; // no port to fall back on
     }
+    const target = resolveSerialTarget(ports, this.path, this.configuredDevice);
+    this.path = target.path;
+    this.device = target.device;
+    return target.device;
+  }
+
+  async connect(): Promise<void> {
+    await this.resolveDevice();
     const SerialPort = await loadSerialPort();
     // DTR/RTS asserted and never dropped on close (hupcl: false).
-    const port = new SerialPort({ path: this.path, baudRate: this.baudRate, autoOpen: false, hupcl: false });
+    const port = new SerialPort({ path: this.path!, baudRate: this.baudRate, autoOpen: false, hupcl: false });
     await new Promise<void>((resolve, reject) => {
       port.open((err) => (err ? reject(err) : resolve()));
     });
@@ -120,6 +134,7 @@ export class SerialTransport implements Transport {
     const port = this.port;
     if (!port) throw new Error("serial port not open");
 
+    const sunmi = this.device === "sunmi";
     const quiet = isPhase2(message) ? SETTLE_MS : IDLE_MS;
     const wait = Math.max(this.openedAt + READY_MS, this.lastRxAt + quiet) - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
@@ -128,7 +143,7 @@ export class SerialTransport implements Transport {
       let buf = "";
       // Sunmi: UTF-8 text with lengths in characters, as over TCP (the decoder keeps a character
       // split across chunks whole).
-      const utf8 = this.sunmi ? new StringDecoder("utf8") : null;
+      const utf8 = sunmi ? new StringDecoder("utf8") : null;
       let drainTimer: NodeJS.Timeout | null = null;
       const overall = setTimeout(() => finish(new TerminalTimeoutError(timeoutMs)), timeoutMs);
 
@@ -169,7 +184,8 @@ export class SerialTransport implements Transport {
       port.on("data", onData);
       port.on("error", onErr);
       // Lane3600 frames end with the terminator, as in the diagnostic session that worked on it.
-      const frame = message.endsWith(this.terminator) ? message : message + this.terminator;
+      // A Sunmi gets none: a '!' may crash its payment app.
+      const frame = sunmi || message.endsWith(this.ingenicoTerminator) ? message : message + this.ingenicoTerminator;
       port.write(frame, "utf8", (err) => {
         if (err) finish(err);
       });
