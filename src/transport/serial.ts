@@ -115,9 +115,10 @@ export class SerialTransport implements Transport {
     await new Promise<void>((resolve, reject) => {
       port.open((err) => (err ? reject(err) : resolve()));
     });
-    await new Promise<void>((resolve, reject) => {
-      port.set({ dtr: true, rts: true }, (err) => (err ? reject(err) : resolve()));
-    });
+    // On Linux/macOS set() also clears the break line, which the Lane3600's USB driver refuses
+    // ("Operation not supported, cannot set"). Opening the port already raised DTR/RTS, so a
+    // failure here is not fatal; failing would also leave the port open and locked.
+    await new Promise<void>((resolve) => port.set({ dtr: true, rts: true }, () => resolve()));
     this.port = port;
     this.openedAt = Date.now();
   }

@@ -24,8 +24,9 @@ class FakePort {
     this.isOpen = false;
     cb?.(null);
   }
+  static setError: Error | null = null;
   set(_opts: { dtr?: boolean; rts?: boolean }, cb: (err?: Error | null) => void) {
-    cb(null);
+    cb(FakePort.setError);
   }
   dataListeners: Array<(chunk: Buffer) => void> = [];
   on(event: string, cb: (chunk: Buffer) => void) {
@@ -183,6 +184,19 @@ describe("serial transport disconnect", () => {
       expect(t.isConnected).toBe(false);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("connects when the driver refuses the DTR/RTS set (Lane3600 on Linux), so the port is not left locked", async () => {
+    FakePort.setError = new Error("Error: Operation not supported, cannot set");
+    try {
+      const t = createSerialTransport(resolveOptions({ transport: "serial", serialPath: "/dev/ttyACM0" }));
+      await t.connect();
+      expect(t.isConnected).toBe(true);
+      t.disconnect();
+      expect(ports.at(-1)!.isOpen).toBe(false);
+    } finally {
+      FakePort.setError = null;
     }
   });
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.5.2 — Lane3600 on Linux: USB port opens again
+
+- **fix (serial):** on Linux the Lane3600's USB driver refuses the break-line command that
+  serialport sends with every DTR/RTS change, so connecting failed with `Operation not
+  supported, cannot set` (since 1.4.0) and left the port open: every retry then failed with
+  `Cannot lock port` until the app restarted. That refusal is now ignored (opening the port
+  already raises DTR/RTS). Nothing was ever sent to the terminal in the failing case.
+
 ## v1.5.1 — confirmation lost on a dropped connection
 
 - **fix (payment):** any error while waiting for TM 102 after an approved TM 101 (connection
