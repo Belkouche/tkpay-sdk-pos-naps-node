@@ -41,7 +41,8 @@ export {
   pickIngenicoPort,
   findSunmiPort,
   pickSunmiPort,
+  resolveSerialTarget,
   INGENICO_VENDOR_ID,
   SUNMI_VENDOR_ID,
 } from "./discovery.js";
-export type { PortInfo } from "./discovery.js";
+export type { PortInfo, IdentifiedDevice } from "./discovery.js";

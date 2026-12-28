@@ -75,6 +75,48 @@ export async function findIngenicoPort(): Promise<string | null> {
   return pickIngenicoPort(ports);
 }
 
+/** The terminal a serial port was identified as. */
+export type IdentifiedDevice = "ingenico" | "sunmi";
+
+/**
+ * Choose the port and the terminal to drive on it. Pure, for tests. A '!' may crash a Sunmi's
+ * payment app, so "auto" picks a Sunmi only on its identity, an Ingenico on its vendor id (or,
+ * with no terminal identified, the first CDC-ACM port that is not a Sunmi), and throws when both
+ * terminals are present. A `path` given with "auto" is a Sunmi only if the list identifies it
+ * as one, otherwise an Ingenico.
+ */
+export function resolveSerialTarget(
+  ports: PortInfo[],
+  path: string | undefined,
+  device: "auto" | IdentifiedDevice,
+): { path: string; device: IdentifiedDevice } {
+  if (device !== "auto") {
+    const found = path ?? (device === "sunmi" ? pickSunmiPort(ports) : pickIngenicoPort(ports));
+    if (!found) {
+      throw new Error(
+        `No ${device === "sunmi" ? "Sunmi" : "Ingenico"} serial port found. Pass serialPath explicitly, or check the terminal is connected.`,
+      );
+    }
+    return { path: found, device };
+  }
+  if (path) {
+    const known = ports.find((p) => p.path.toLowerCase() === path.toLowerCase());
+    return { path, device: known && isSunmi(known) ? "sunmi" : "ingenico" };
+  }
+  const ingenico = ports.filter((p) => p.vendorId?.toLowerCase() === INGENICO_VENDOR_ID);
+  const sunmi = ports.filter(isSunmi);
+  if (ingenico.length > 0 && sunmi.length > 0) {
+    throw new Error(
+      `Both an Ingenico (${ingenico[0].path}) and a Sunmi (${sunmi[0].path}) are on USB. Set serialDevice ("ingenico" or "sunmi") and serialPath.`,
+    );
+  }
+  if (sunmi.length > 0) return { path: pickSunmiPort(sunmi)!, device: "sunmi" };
+  const lane = pickIngenicoPort(ports);
+  if (lane) return { path: lane, device: "ingenico" };
+  const seen = ports.length ? ports.map((p) => p.path).join(", ") : "none";
+  throw new Error(`No TKpay terminal found on USB (ports seen: ${seen}). Check the cable, or set serialPath and serialDevice.`);
+}
+
 /** Auto-discover the Sunmi USB port, or null if none is found. */
 export async function findSunmiPort(): Promise<string | null> {
   const ports = await listPorts();

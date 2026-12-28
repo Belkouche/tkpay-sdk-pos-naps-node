@@ -5,6 +5,10 @@ import { createSerialTransport, isPhase2 } from "../src/transport/serial.js";
 const ports: FakePort[] = [];
 
 class FakePort {
+  static listed: Array<{ path: string; vendorId?: string; manufacturer?: string }> = [];
+  static async list() {
+    return FakePort.listed;
+  }
   isOpen = false;
   closeCalls: Array<((err?: Error | null) => void) | undefined> = [];
   writes: string[] = [];
@@ -20,8 +24,9 @@ class FakePort {
     this.isOpen = false;
     cb?.(null);
   }
+  static setError: Error | null = null;
   set(_opts: { dtr?: boolean; rts?: boolean }, cb: (err?: Error | null) => void) {
-    cb(null);
+    cb(FakePort.setError);
   }
   dataListeners: Array<(chunk: Buffer) => void> = [];
   on(event: string, cb: (chunk: Buffer) => void) {
@@ -182,6 +187,19 @@ describe("serial transport disconnect", () => {
     }
   });
 
+  it("connects when the driver refuses the DTR/RTS set (Lane3600 on Linux), so the port is not left locked", async () => {
+    FakePort.setError = new Error("Error: Operation not supported, cannot set");
+    try {
+      const t = createSerialTransport(resolveOptions({ transport: "serial", serialPath: "/dev/ttyACM0" }));
+      await t.connect();
+      expect(t.isConnected).toBe(true);
+      t.disconnect();
+      expect(ports.at(-1)!.isOpen).toBe(false);
+    } finally {
+      FakePort.setError = null;
+    }
+  });
+
   it("closes an open port with a callback, so close errors are never emitted unhandled", async () => {
     const t = createSerialTransport(resolveOptions({ transport: "serial", serialPath: "/dev/x" }));
     await t.connect();
@@ -198,5 +216,45 @@ describe("serial transport disconnect", () => {
     port.isOpen = false; // the OS dropped the device
     expect(() => t.disconnect()).not.toThrow();
     expect(port.closeCalls).toHaveLength(0);
+  });
+});
+
+describe("serial transport, serialDevice auto", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    FakePort.listed = [];
+  });
+
+  it("finds a Sunmi on USB and sends it no terminator", async () => {
+    vi.useFakeTimers();
+    FakePort.listed = [{ path: "/dev/cu.usbmodem1201", vendorId: "05c6", manufacturer: "SUNMI" }];
+    const t = createSerialTransport(resolveOptions({ transport: "serial" }));
+    await t.connect();
+    const sent = expect(t.sendReceive("001003001", 20)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(40_000);
+    await sent;
+    expect(ports.at(-1)!.writes).toEqual(["001003001"]);
+  });
+
+  it("finds a Lane on USB and ends its frames with '!'", async () => {
+    vi.useFakeTimers();
+    FakePort.listed = [{ path: "/dev/cu.usbmodem1401", vendorId: "0b00" }];
+    const t = createSerialTransport(resolveOptions({ transport: "serial" }));
+    await t.connect();
+    const sent = expect(t.sendReceive("001003001", 20)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(40_000);
+    await sent;
+    expect(ports.at(-1)!.writes).toEqual(["001003001!"]);
+  });
+
+  it("with both terminals on USB, opens nothing", async () => {
+    FakePort.listed = [
+      { path: "/dev/cu.usbmodem1401", vendorId: "0b00" },
+      { path: "/dev/cu.usbmodem1201", vendorId: "05c6", manufacturer: "SUNMI" },
+    ];
+    const before = ports.length;
+    const t = createSerialTransport(resolveOptions({ transport: "serial" }));
+    await expect(t.connect()).rejects.toThrow(/Both an Ingenico/);
+    expect(ports.length).toBe(before);
   });
 });

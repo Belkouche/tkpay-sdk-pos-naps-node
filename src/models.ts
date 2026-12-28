@@ -4,8 +4,11 @@ import type { ProtocolVersion } from "./protocol/tlv.js";
 /** Terminal transport type. */
 export type TransportType = "tcp" | "serial";
 
-/** Terminal on the USB serial transport. */
-export type SerialDevice = "ingenico" | "sunmi";
+/**
+ * Terminal on the USB serial transport. "auto" (default) identifies it from the USB ports when
+ * the port opens.
+ */
+export type SerialDevice = "auto" | "ingenico" | "sunmi";
 
 export interface NapsClientOptions {
   /** Transport: "tcp" (Sunmi P2/P3) or "serial" (Ingenico Lane). Default "tcp". */
@@ -21,10 +24,12 @@ export interface NapsClientOptions {
   serialPath?: string;
   serialBaudRate?: number; // default 115200
   /**
-   * Terminal behind the serial port. "ingenico" (default): Lane3600, requests end with the
-   * protocol terminator and lengths count UTF-8 bytes. "sunmi": a Sunmi P2 over USB, framed as
-   * over TCP: no terminator on requests (a '!' may crash its payment app), text read as UTF-8,
-   * and no network test (TM 009).
+   * Terminal behind the serial port. "ingenico": Lane3600, requests end with the protocol
+   * terminator and lengths count UTF-8 bytes. "sunmi": a Sunmi P2 over USB, framed as over TCP:
+   * no terminator on requests (a '!' may crash its payment app), text read as UTF-8, and no
+   * network test (TM 009). "auto" (default): identified from the USB ports when the port opens
+   * (vendor id 0b00 → ingenico; manufacturer "SUNMI" or vendor id 05c6 → sunmi; both present →
+   * error). A `serialPath` not identified as a Sunmi is driven as an Ingenico.
    */
   serialDevice?: SerialDevice;
   /**
@@ -56,7 +61,7 @@ export const DEFAULTS: ResolvedOptions = {
   tcpPort: 4444,
   tcpConnectTimeoutMs: 120_000,
   serialBaudRate: 115200,
-  serialDevice: "ingenico",
+  serialDevice: "auto",
   protocolVersion: "v2",
   registerId: "01",
   cashierId: "00001",
